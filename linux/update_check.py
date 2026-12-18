@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only comparison with the checksum-verified Linux payload on upstream main."""
+"""Read-only comparison with the checksum-verified Linux payload on the fork's main branch."""
 import hashlib
 import json
 import io
@@ -19,7 +19,7 @@ def fetch(url, limit):
     with urlopen(request, timeout=25) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
-        raise ValueError('上游响应超过大小限制')
+        raise ValueError('远端响应超过大小限制')
     return data
 
 
@@ -49,15 +49,15 @@ def normalize(name, data):
 def compare(archive, manifest, prefix, files):
     sums = dict((name, sha) for sha, name in re.findall(r'^([a-f0-9]{64})  (\S+)$', manifest, re.M))
     if not files.keys() <= sums.keys():
-        raise ValueError('上游 main 缺少 Linux 工件校验项，无法判断更新')
+        raise ValueError('远端 main 缺少 Linux 工件校验项，无法判断更新')
     changed = []
     for name, paths in files.items():
         info = archive.getinfo(prefix + name)
         if info.file_size > 4 * 1024 * 1024:
-            raise ValueError('上游工件大小异常')
+            raise ValueError('远端工件大小异常')
         data = archive.read(info)
         if hashlib.sha256(data).hexdigest() != sums[name]:
-            raise ValueError('上游工件 SHA256 校验失败')
+            raise ValueError('远端工件 SHA256 校验失败')
         if any(not path.is_file() or normalize(name, path.read_bytes()) != normalize(name, data) for path in paths):
             changed.append(name)
     return changed
@@ -67,12 +67,12 @@ def main():
     ref = fetch(f'https://api.github.com/repos/{REPO}/git/ref/heads/main', 64 * 1024)
     sha = json.loads(ref)['object']['sha']
     if not re.fullmatch('[a-f0-9]{40}', sha):
-        raise ValueError('上游提交号无效')
+        raise ValueError('远端提交号无效')
     manifest = fetch(f'https://raw.githubusercontent.com/{REPO}/{sha}/SHA256SUMS', 64 * 1024).decode()
     payload = fetch(f'https://codeload.github.com/{REPO}/zip/{sha}', 64 * 1024 * 1024)
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         changes = compare(archive, manifest, 'claude-switcher-' + sha + '/', installed_files())
-    print(('本机与上游版本不同：' + '、'.join(changes) if changes else '已是最新版本') + f'（main {sha[:7]}）')
+    print(('本机与远端版本不同：' + '、'.join(changes) if changes else '已是最新版本') + f'（main {sha[:7]}）')
 
 
 if __name__ == '__main__':

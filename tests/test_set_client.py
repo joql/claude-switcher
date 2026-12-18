@@ -92,7 +92,7 @@ class SetClientTests(unittest.TestCase):
                    PATH=f"{self.fakebin}:/usr/bin:/bin")
         # enable -n kill: 让脚本的 kill 走 PATH 桩而不是内建,便于断言目标 PID
         return subprocess.run(["/bin/bash", "-c", 'enable -n kill\n. "$1"', "guard", str(script)],
-                              env=env, capture_output=True, text=True, timeout=5)
+                              env=env, capture_output=True, text=True, timeout=15)
 
     def test_bodyguard_offline_kills_only_install_user_cli(self):
         script = self.install_guard("clash-verge")

@@ -302,7 +302,7 @@ class Monitor(Gtk.Application):
         note.set_line_wrap(True)
         footer.pack_start(note, True, True, 0)
         self.update_button = styled(Gtk.Button(label="检查更新"), "footer-action")
-        self.update_button.set_tooltip_text("检查上游版本，不更改已安装的文件")
+        self.update_button.set_tooltip_text("检查远端版本，不更改已安装的文件")
         self.update_button.connect("clicked", lambda *_: self.start_update(True))
         footer.add(self.update_button)
         handoff = styled(Gtk.Button(label="AI 配置"), "footer-action")
