@@ -39,7 +39,8 @@ jobs:
       - name: Package macOS app and installer kit
         run: |
           bash -n scripts/package-macos.sh
-          bash scripts/package-macos.sh "$VERSION"
+          bash scripts/package-macos.sh "$VERSION" arm64
+          SKIP_KIT=1 bash scripts/package-macos.sh "$VERSION" x86_64
 
       - name: Verify Info.plist version
         run: |
@@ -57,6 +58,7 @@ jobs:
           WIN_ROOT="$WORK/ClaudeSwitcher-${VERSION}-windows"
           mkdir -p "$WIN_ROOT"
           ditto windows "$WIN_ROOT/windows"
+          printf '%s\n' "$VERSION" > "$WIN_ROOT/VERSION"
           cp README.md AGENTS.md SECURITY.md LICENSE "$WIN_ROOT/"
           (cd "$WORK" && ditto -c -k --keepParent --norsrc --noextattr \
             "ClaudeSwitcher-${VERSION}-windows" \
@@ -65,6 +67,7 @@ jobs:
           LINUX_ROOT="$WORK/ClaudeSwitcher-${VERSION}-linux"
           mkdir -p "$LINUX_ROOT"
           ditto linux "$LINUX_ROOT/linux"
+          cp core/claude-switch.sh "$LINUX_ROOT/linux/clash-support.sh"
           cp README.md AGENTS.md SECURITY.md LICENSE "$LINUX_ROOT/"
           tar -C "$WORK" -czf \
             "$GITHUB_WORKSPACE/build/ClaudeSwitcher-${VERSION}-linux.tar.gz" \
@@ -75,8 +78,10 @@ jobs:
           set -euo pipefail
           cd build
           shasum -a 256 \
-            "ClaudeSwitcher-${VERSION}-macos-arm64.zip" \
-            "ClaudeSwitcher-${VERSION}-macos-arm64.dmg" \
+            "ClaudeSwitcher-${VERSION}-macos-arm64-app-only.zip" \
+            "ClaudeSwitcher-${VERSION}-macos-arm64-app-only.dmg" \
+            "ClaudeSwitcher-${VERSION}-macos-x86_64-app-only.zip" \
+            "ClaudeSwitcher-${VERSION}-macos-x86_64-app-only.dmg" \
             "ClaudeSwitcher-${VERSION}-installer-kit.zip" \
             "ClaudeSwitcher-${VERSION}-windows.zip" \
             "ClaudeSwitcher-${VERSION}-linux.tar.gz" \
@@ -88,8 +93,10 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           ASSETS=(
-            "build/ClaudeSwitcher-${VERSION}-macos-arm64.zip"
-            "build/ClaudeSwitcher-${VERSION}-macos-arm64.dmg"
+            "build/ClaudeSwitcher-${VERSION}-macos-arm64-app-only.zip"
+            "build/ClaudeSwitcher-${VERSION}-macos-arm64-app-only.dmg"
+            "build/ClaudeSwitcher-${VERSION}-macos-x86_64-app-only.zip"
+            "build/ClaudeSwitcher-${VERSION}-macos-x86_64-app-only.dmg"
             "build/ClaudeSwitcher-${VERSION}-installer-kit.zip"
             "build/ClaudeSwitcher-${VERSION}-windows.zip"
             "build/ClaudeSwitcher-${VERSION}-linux.tar.gz"

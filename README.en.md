@@ -4,7 +4,7 @@
 
 **A fail-closed local environment manager for multiple Claude accounts**
 
-[中文](README.md) · [Releases](https://github.com/YOURSJEYO/claude-switcher/releases/latest) · [Issues](https://github.com/YOURSJEYO/claude-switcher/issues)
+[中文](README.md) · [Releases](https://github.com/joql/claude-switcher/releases/latest) · [Issues](https://github.com/YOURSJEYO/claude-switcher/issues)
 
 <img src="assets/icon-2048.png" width="120">
 
@@ -44,12 +44,12 @@ closing the window in which traffic could leave outside the proxy.
 
 ### Download (recommended)
 
-Open the [latest release](https://github.com/YOURSJEYO/claude-switcher/releases/latest):
+Open the [latest release](https://github.com/joql/claude-switcher/releases/latest):
 
 | Asset | Use |
 |---|---|
-| `ClaudeSwitcher-<version>-installer-kit.zip` | Full first-time install. Unzip and double-click `installer/安装.command`; it installs the core script, daemons, and desktop app. |
-| `ClaudeSwitcher-<version>-macos-arm64.dmg` / `.zip` | The macOS app bundle only, for machines where the core scripts are already installed. |
+| `ClaudeSwitcher-<version>-installer-kit.zip` | Full first-time install. Unzip and double-click `installer/安装.command`; it installs the core script and daemons, and places the app in `/Applications/Claude切换器.app`. |
+| `ClaudeSwitcher-<version>-macos-arm64-app-only.dmg` / `.zip` | The macOS app bundle only (no core scripts); for machines where the core is already installed. First-time installs should use the installer kit. |
 | `ClaudeSwitcher-<version>-windows.zip` | Windows scripts (beta). See `windows/README.md`. |
 | `ClaudeSwitcher-<version>-linux.tar.gz` | Linux scripts (beta). See `linux/README.md`. |
 
@@ -63,7 +63,7 @@ desktop app, and Python 3.
 ### From source
 
 ```bash
-git clone https://github.com/YOURSJEYO/claude-switcher.git
+git clone https://github.com/joql/claude-switcher.git
 cd claude-switcher
 # Then double-click installer/安装.command
 ```
@@ -101,8 +101,16 @@ restrictions.
 
 Local environment checks only inspect and configure this machine. They do not
 change server-side records and do not guarantee that an account will not be
-restricted. The software is provided as-is under the MIT license; you are
-responsible for how you use it.
+restricted. The software is provided as-is under the GNU Affero General Public
+License, version 3 only (AGPL-3.0-only); you are responsible for how you use it.
+
+### Free Official Release and Reports
+
+The official version of this project is provided free of charge. The maintainers do not sell official installers or account services. No one may impersonate the project, its maintainers, or an authorized channel to sell an “official Claude Switcher,” remove copyright or license notices, hide modifications, or add restrictions that conflict with rights granted by AGPL-3.0-only.
+
+AGPL-3.0-only permits redistribution and charging a fee when its obligations are met, so charging alone is not necessarily a violation. If you find an impersonating seller, or a distribution that omits the corresponding source, removes the license notice, or hides modifications, please report it through an [Issue](https://github.com/YOURSJEYO/claude-switcher/issues) with the listing URL, screenshots, and version details. Do not publish buyers’ personal information, order details, or account credentials.
+
+The macOS app shows this notice on first launch, including the first launch after upgrading to a version with this feature. Select “知道了” (Got it) to acknowledge it and stop automatic reminders. Closing it without acknowledgement leaves it pending for the next launch. Reopen it at any time from the main window’s information menu or the menu-bar item “官方版本免费与举报”. The existing security bulletin remains available in the information menu.
 
 ## Links
 
@@ -116,4 +124,8 @@ responsible for how you use it.
 
 ## License
 
-MIT © ClaudeSwitcher Contributors
+AGPL-3.0-only © 2026 Claude Switcher Contributors
+
+> New releases from November 2, 2026 are licensed under AGPL-3.0-only. Earlier releases remain available under the MIT license; rights already granted are unaffected.
+
+The macOS installer builds and verifies the app before replacement, requests administrator permission when necessary, and preserves the previous app for recovery. Open it from Applications, Launchpad, or Spotlight. Existing Desktop copies and account archives are retained.

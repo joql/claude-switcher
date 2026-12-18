@@ -9,6 +9,133 @@ echo "  Claude 账号切换器 · 安装程序"
 echo "=================================="
 echo ""
 
+# 国家代码 → 默认 IANA 时区(cloudflare trace 等来源不带时区时使用)
+default_tz_for() {
+    case "$1" in
+        US) echo America/New_York ;; JP) echo Asia/Tokyo ;; TW) echo Asia/Taipei ;;
+        HK) echo Asia/Hong_Kong ;; SG) echo Asia/Singapore ;; GB) echo Europe/London ;;
+        DE) echo Europe/Berlin ;; FR) echo Europe/Paris ;; KR) echo Asia/Seoul ;;
+        AU) echo Australia/Sydney ;; CA) echo America/Toronto ;;
+        *) echo America/New_York ;;
+    esac
+}
+
+# 出口探测辅助:严格校验两位大写国家码与 IANA 时区格式
+_geo_valid_country() {
+    case "$1" in [A-Z][A-Z]) return 0 ;; *) return 1 ;; esac
+}
+_geo_valid_tz() {
+    [[ "$1" =~ ^[A-Za-z_]+/[A-Za-z_]+(/[A-Za-z_]+)?$ ]]
+}
+_geo_json_field() {
+    printf '%s\n' "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+_geo_diag_add() {
+    GEO_DIAG="${GEO_DIAG:+$GEO_DIAG; }$1"
+    if [ -n "${GEO_DIAG_FILE:-}" ]; then
+        printf '%s\n' "$1" >>"$GEO_DIAG_FILE"
+    fi
+}
+# 取一个源;失败把简短原因(HTTP 码/超时)记进诊断,不打印
+_geo_fetch() {
+    local out rc code
+    _GEO_BODY=""
+    out=$(curl -s --max-time 8 -w '\n%{http_code}' "$1" 2>/dev/null); rc=$?
+    if [ "$rc" -ne 0 ]; then
+        _geo_diag_add "$2 超时/连接失败"
+        return 1
+    fi
+    if [ -z "$out" ]; then
+        _geo_diag_add "$2 无响应"
+        return 1
+    fi
+    code=$(printf '%s\n' "$out" | tail -n 1)
+    case "$code" in
+        200)
+            _GEO_BODY=$(printf '%s\n' "$out" | sed '$d')
+            return 0 ;;
+        [0-9][0-9][0-9])
+            _geo_diag_add "$2 HTTP $code"
+            return 1 ;;
+        *)
+            # 没有 -w 状态行时按成功处理(兼容 curl 替身/中间层)
+            _GEO_BODY="$out"
+            return 0 ;;
+    esac
+}
+# 记录一个成功源;首个成功源优先,后续来源国家不一致只告警
+_geo_consider() {
+    [ -z "$1" ] && return 0
+    if [ -z "$_GEO_CC" ]; then
+        _GEO_CC="$1"; _GEO_TZ="$2"; _GEO_SRC="$3"
+    elif [ "$1" != "$_GEO_CC" ]; then
+        _GEO_CONFLICT=1
+        _geo_diag_add "出口国家不一致($_GEO_SRC=$_GEO_CC $3=$1)"
+        printf 'WARN:出口国家不一致(%s=%s %s=%s),采用优先级更高的 %s\n' \
+            "$_GEO_SRC" "$_GEO_CC" "$3" "$1" "$_GEO_SRC" >&2
+    fi
+}
+
+# 多源出口探测:ipinfo → ipapi → ifconfig → cloudflare trace,成功源按此优先级取首个;
+# 全部失败输出 "||",各源失败原因写入 GEO_DIAG_FILE(命令替换会丢子 shell 变量)。
+detect_geo() {
+    local cc tz loc
+    local _GEO_BODY="" _GEO_CC="" _GEO_TZ="" _GEO_SRC="" _GEO_CONFLICT=0
+    GEO_DIAG=""
+
+    if _geo_fetch "https://ipinfo.io/json" ipinfo; then
+        cc=$(_geo_json_field "$_GEO_BODY" country)
+        tz=$(_geo_json_field "$_GEO_BODY" timezone)
+        if _geo_valid_country "$cc"; then
+            _geo_valid_tz "$tz" || tz=$(default_tz_for "$cc")
+            _geo_consider "$cc" "$tz" ipinfo
+        else
+            _geo_diag_add "ipinfo 国家字段无效"
+        fi
+    fi
+
+    if _geo_fetch "https://ipapi.co/json/" ipapi; then
+        cc=$(_geo_json_field "$_GEO_BODY" country_code)
+        tz=$(_geo_json_field "$_GEO_BODY" timezone)
+        if _geo_valid_country "$cc"; then
+            _geo_valid_tz "$tz" || tz=$(default_tz_for "$cc")
+            _geo_consider "$cc" "$tz" ipapi
+        else
+            _geo_diag_add "ipapi 国家字段无效"
+        fi
+    fi
+
+    if _geo_fetch "https://ifconfig.co/json" ifconfig; then
+        cc=$(_geo_json_field "$_GEO_BODY" country_iso)
+        tz=$(_geo_json_field "$_GEO_BODY" timezone)
+        if _geo_valid_country "$cc"; then
+            _geo_valid_tz "$tz" || tz=$(default_tz_for "$cc")
+            _geo_consider "$cc" "$tz" ifconfig
+        else
+            _geo_diag_add "ifconfig 国家字段无效"
+        fi
+    fi
+
+    if _geo_fetch "https://www.cloudflare.com/cdn-cgi/trace" cloudflare; then
+        loc=$(printf '%s\n' "$_GEO_BODY" | tr -d '\r' | sed -n 's/^loc=\([A-Za-z][A-Za-z]\)$/\1/p' | head -n 1 | tr 'a-z' 'A-Z')
+        if _geo_valid_country "$loc"; then
+            _geo_consider "$loc" "$(default_tz_for "$loc")" cloudflare
+        else
+            _geo_diag_add "cloudflare loc 无效"
+        fi
+    fi
+
+    if [ -z "$_GEO_CC" ]; then
+        printf '||\n'
+        return 1
+    fi
+    if [ "${1:-}" = "require-consensus" ] && [ "$_GEO_CONFLICT" -eq 1 ]; then
+        return 2
+    fi
+    printf '%s|%s|%s\n' "$_GEO_CC" "$_GEO_TZ" "$_GEO_SRC"
+    return 0
+}
+
 # 国家代码 → 地区格式映射(未收录的国家回退 en_US)
 locale_for() {
     case "$1" in
@@ -18,24 +145,116 @@ locale_for() {
     esac
 }
 
+# 识别常见有线/无线主网络服务(与 core/claude-switch.sh 保持一致,排除桥接/蓝牙/移动热点等伪服务)
+_ipv6_is_lan_wlan_service() {
+    case "$1" in
+        *"Thunderbolt Bridge"*|*"Bluetooth"*|*"FireWire"*|*"iPhone"*|*"iPad"*) return 1 ;;
+        *Wi-Fi*|*AirPort*|*Ethernet*|*LAN*|*"以太网"*|*"局域网"*|*"无线局域网"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 扫描 macOS 网络服务的 IPv6 状态:优先当前活跃连接,离线时回退已启用的以太网/Wi-Fi 服务
+_ipv6_scan() {
+    _IPV6_SCAN_STATE=""
+    _IPV6_OPEN_SERVICES=()
+    local raw_list line info v6_line ip4 router4 ip6 is_active is_off joined s
+    local active_all=() active_on=() active_off=()
+    local fallback_all=() fallback_on=() fallback_off=()
+    local chosen_on=() chosen_off=()
+    raw_list=$(networksetup -listallnetworkservices 2>/dev/null || true)
+    if printf '%s\n' "$raw_list" | grep -qi '^IPv6:'; then
+        if printf '%s\n' "$raw_list" | grep -qi '^IPv6:[[:space:]]*off'; then
+            _IPV6_SCAN_STATE="ok:已关闭"
+            return 0
+        fi
+        _IPV6_SCAN_STATE="fail:未关闭"
+        _IPV6_OPEN_SERVICES=("Wi-Fi")
+        return 0
+    fi
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        case "$line" in
+            ''|'An asterisk ('*|'*'*|'** Error:'*) continue ;;
+        esac
+        info=$(networksetup -getinfo "$line" 2>/dev/null || true)
+        v6_line=$(printf '%s\n' "$info" | grep -i '^IPv6:' | head -n 1)
+        [ -n "$v6_line" ] || continue
+        ip4=$(printf '%s\n' "$info" | sed -n 's/^IP address:[[:space:]]*//p' | head -n 1)
+        router4=$(printf '%s\n' "$info" | sed -n 's/^Router:[[:space:]]*//p' | head -n 1)
+        ip6=$(printf '%s\n' "$info" | sed -n 's/^IPv6 IP address:[[:space:]]*//p' | head -n 1)
+        is_active=0; is_off=0
+        if { [ -n "$ip4" ] && [ "$ip4" != "none" ] && [ "$ip4" != "(null)" ]; } \
+            || { [ -n "$router4" ] && [ "$router4" != "none" ] && [ "$router4" != "(null)" ]; } \
+            || { [ -n "$ip6" ] && [ "$ip6" != "none" ] && [ "$ip6" != "(null)" ]; }; then
+            is_active=1
+        fi
+        if printf '%s\n' "$v6_line" | grep -qi '^IPv6:[[:space:]]*off'; then
+            is_off=1
+        fi
+        if [ "$is_active" -eq 1 ]; then
+            active_all+=("$line")
+            if [ "$is_off" -eq 1 ]; then active_off+=("$line"); else active_on+=("$line"); fi
+        fi
+        if _ipv6_is_lan_wlan_service "$line"; then
+            fallback_all+=("$line")
+            if [ "$is_off" -eq 1 ]; then fallback_off+=("$line"); else fallback_on+=("$line"); fi
+        fi
+    done <<< "$raw_list"
+
+    if [ "${#active_all[@]}" -gt 0 ]; then
+        [ "${#active_on[@]}" -gt 0 ] && chosen_on=("${active_on[@]}")
+        [ "${#active_off[@]}" -gt 0 ] && chosen_off=("${active_off[@]}")
+    elif [ "${#fallback_all[@]}" -gt 0 ]; then
+        [ "${#fallback_on[@]}" -gt 0 ] && chosen_on=("${fallback_on[@]}")
+        [ "${#fallback_off[@]}" -gt 0 ] && chosen_off=("${fallback_off[@]}")
+    else
+        _IPV6_SCAN_STATE="fail:无法判断(未识别到网络服务)"
+        return 1
+    fi
+
+    joined=""
+    if [ "${#chosen_on[@]}" -gt 0 ]; then
+        _IPV6_OPEN_SERVICES=("${chosen_on[@]}")
+        for s in "${chosen_on[@]}"; do joined="${joined:+$joined, }$s"; done
+        _IPV6_SCAN_STATE="fail:未关闭($joined)"
+        return 0
+    fi
+    for s in "${chosen_off[@]}"; do joined="${joined:+$joined, }$s"; done
+    _IPV6_SCAN_STATE="ok:已关闭($joined)"
+    return 0
+}
+
 # ---- 0. 前置检查 ----
 CLASH_DIR="$H/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+CLASH_PARTY_DIR="$H/Library/Application Support/mihomo-party"
+FLCLASH_DIR="$H/Library/Application Support/com.follow.clash"
 if [ -d "$CLASH_DIR" ]; then
     MODE="clash-verge"
+elif [ -d "$CLASH_PARTY_DIR" ] || [ -d "/Applications/Clash Party.app" ] || [ -d "/Applications/Mihomo Party.app" ]; then
+    MODE="clash-party"
+elif [ -d "$FLCLASH_DIR" ]; then
+    MODE="flclash"
+elif [ -d "/Applications/Bettbox.app" ]; then
+    MODE="bettbox"
 elif scutil --nc list 2>/dev/null | grep -q 'com.liguangming.Shadowrocket'; then
     MODE="shadowrocket"
 else
     echo "未自动识别到代理客户端,请手动选择:"
-    echo "  1) clash-verge    2) shadowrocket    3) sing-box"
-    echo "  4) clashx         5) surge           6) auto(任一命中即活)"
+    echo "  1) clash-verge    2) clash-party     3) flclash"
+    echo "  4) shadowrocket   5) sing-box        6) clashx"
+    echo "  7) surge          8) bettbox         9) auto(任一命中即活)"
     read -r -p "请输入序号或名称: " pick
     case "$pick" in
         1|clash-verge)  MODE="clash-verge" ;;
-        2|shadowrocket) MODE="shadowrocket" ;;
-        3|sing-box)     MODE="sing-box" ;;
-        4|clashx)       MODE="clashx" ;;
-        5|surge)        MODE="surge" ;;
-        6|auto)         MODE="auto" ;;
+        2|clash-party)  MODE="clash-party" ;;
+        3|flclash)      MODE="flclash" ;;
+        4|shadowrocket) MODE="shadowrocket" ;;
+        5|sing-box)     MODE="sing-box" ;;
+        6|clashx)       MODE="clashx" ;;
+        7|surge)        MODE="surge" ;;
+        8|bettbox)      MODE="bettbox" ;;
+        9|auto)         MODE="auto" ;;
         *) echo "未识别的选择,退出"; exit 1 ;;
     esac
 fi
@@ -88,9 +307,41 @@ if [ "$MODE" = "clash-verge" ]; then
     echo "✓ 代理组: $GRP"
 fi
 
-# ---- 2. 地区自适应(按出口IP自动锁定 国家/地区格式;必须先挂代理) ----
-IPINFO=$(curl -fs --max-time 20 --retry 2 --retry-all-errors https://ipinfo.io/json 2>/dev/null)
-CTRY=$(echo "$IPINFO" | grep '"country"' | cut -d'"' -f4)
+# ---- 2. 地区自适应(多源探测出口国家;失败可手动选择;FORCE=1 强制 US) ----
+GEO_DIAG_FILE=$(mktemp "${TMPDIR:-/tmp}/claude-geo.XXXXXX" 2>/dev/null) || GEO_DIAG_FILE=""
+GEO=$(detect_geo)
+CTRY=$(echo "$GEO" | cut -d'|' -f1)
+SOURCE=$(echo "$GEO" | cut -d'|' -f3)
+GEO_DIAG=$(cat "$GEO_DIAG_FILE" 2>/dev/null)
+[ -n "$GEO_DIAG_FILE" ] && rm -f "$GEO_DIAG_FILE"
+unset GEO_DIAG_FILE
+if [ -z "$CTRY" ]; then
+    echo ""
+    echo "⚠️  未能识别出口国家,各源探测结果:"
+    printf '%s\n' "${GEO_DIAG:-无诊断信息}" | sed 's/^/   /'
+    if [ -n "$FORCE" ]; then
+        CTRY="US"; SOURCE="force"
+        echo "   FORCE=1,按 US / America/New_York 继续"
+    else
+        echo ""
+        echo "请手动选择当前出口所在地区:"
+        echo "  1) US   2) JP   3) TW   4) HK   5) SG   6) GB"
+        echo "  7) DE   8) FR   9) KR  10) AU  11) CA"
+        while true; do
+            read -r -p "请输入序号: " pick || { echo "未读取到输入,退出"; exit 1; }
+            case "$pick" in
+                1|US|us) CTRY="US" ;; 2|JP|jp) CTRY="JP" ;; 3|TW|tw) CTRY="TW" ;;
+                4|HK|hk) CTRY="HK" ;; 5|SG|sg) CTRY="SG" ;; 6|GB|gb) CTRY="GB" ;;
+                7|DE|de) CTRY="DE" ;; 8|FR|fr) CTRY="FR" ;; 9|KR|kr) CTRY="KR" ;;
+                10|AU|au) CTRY="AU" ;; 11|CA|ca) CTRY="CA" ;;
+                '') echo "未输入,请重试" >&2; continue ;;
+                *) echo "未识别的选择,请重试" >&2; continue ;;
+            esac
+            break
+        done
+        SOURCE="manual"
+    fi
+fi
 if [ "$CTRY" = "CN" ] && [ -z "$FORCE" ]; then
     echo ""
     echo "❌ 检测到当前出口在国内(国家: CN)。"
@@ -98,13 +349,12 @@ if [ "$CTRY" = "CN" ] && [ -z "$FORCE" ]; then
     echo "   (否则地区会被错误锁定)"
     read -n 1 -s -r -p "按任意键退出..."; exit 1
 fi
-if [ -z "$CTRY" ]; then
-    echo "⚠️  未能识别出口国家,请确认代理已开启后重试(或用 FORCE=1 跳过)。"
-    [ -z "$FORCE" ] && { read -n 1 -s -r -p "按任意键退出..."; exit 1; }
-    CTRY="US"
+if [ "$CTRY" = "CN" ]; then
+    CTRY="US"; SOURCE="force"
 fi
 LOCALE=$(locale_for "$CTRY")
-echo "✓ 地区自适应: 国家=$CTRY 地区格式=$LOCALE (按当前出口IP自动识别)"
+echo "✓ 地区识别: 国家=$CTRY 来源=$SOURCE"
+echo "✓ 地区格式: $LOCALE"
 
 # ---- 3. 安装文件 ----
 mkdir -p "$H/.local/bin" "$H/.claude-switcher" "$H/Library/Logs"
@@ -134,11 +384,10 @@ cp "$REPO/daemons/local.claude-bodyguard.plist" "$H/.local/bin/"
 sed "s|__HOME__|$H|g" "$REPO/daemons/local.claude-update.plist" > "$H/.local/bin/local.claude-update.plist"
 echo "✓ 核心文件已安装"
 
-# ---- 4. 现场编译 App 到桌面 ----
-APP="$H/Desktop/Claude切换器.app"
-mkdir -p "$H/Desktop"
-pkill -x ClaudeSwitcher 2>/dev/null
-rm -rf "$APP"
+# ---- 4. 编译验证完成后安装到应用程序 ----
+APP_BUILD=$(mktemp -d)
+APP="$APP_BUILD/Claude切换器.app"
+trap 'rm -rf "$APP_BUILD"' EXIT
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # 必须带 -target,否则新 SDK 编出的二进制在老系统被拒启动
 if swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" \
@@ -181,8 +430,20 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
-echo "✓ App 已放到桌面"
+if ! codesign --force --deep -s - "$APP" || ! codesign --verify --deep --strict "$APP"; then
+    echo "✗ App 签名验证失败，未替换已安装的 App"; exit 1
+fi
+if [ -n "$DRYRUN" ]; then
+    echo "[演练模式] App 已编译验证，跳过安装到应用程序"
+else
+    pkill -x ClaudeSwitcher 2>/dev/null || true
+    if ! bash "$REPO/installer/install-app.sh" "$APP"; then
+        echo "✗ 无法安装 App 到应用程序，请检查权限后重试"; exit 1
+    fi
+    APP="/Applications/Claude切换器.app"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
+    echo "✓ App 已安装到 $APP"
+fi
 
 # ---- 5. 生成全局扩展脚本(仅 Clash Verge;保留已有 main 与无关配置) ----
 if [ "$MODE" = "clash-verge" ]; then
@@ -207,17 +468,27 @@ if [ -n "$DRYRUN" ]; then
 else
     # 守护脚本装入 root 所有的系统目录;同时清理旧版的 root 级自动更新(已改为用户态 LaunchAgent)
     SYSCMDS="mkdir -p '/Library/Application Support/claude-switcher';
-        cp '$STAGE/claude-bodyguard.sh' '/Library/Application Support/claude-switcher/';
-        chown root:wheel '/Library/Application Support/claude-switcher/claude-bodyguard.sh';
-        chmod 755 '/Library/Application Support/claude-switcher/claude-bodyguard.sh';
-        cp '$H/.local/bin/local.claude-bodyguard.plist' /Library/LaunchDaemons/;
-        chown root:wheel /Library/LaunchDaemons/local.claude-bodyguard.plist;
-        chmod 644 /Library/LaunchDaemons/local.claude-bodyguard.plist;
-        launchctl bootout system/local.claude-bodyguard 2>/dev/null; launchctl bootstrap system /Library/LaunchDaemons/local.claude-bodyguard.plist;
-        launchctl bootout system/local.tz-watchdog 2>/dev/null; rm -f /Library/LaunchDaemons/local.tz-watchdog.plist '/Library/Application Support/claude-switcher/tz-watchdog.sh';
+        cp '$STAGE/claude-bodyguard.sh' '/Library/Application Support/claude-switcher/' || exit 1;
+        chown root:wheel '/Library/Application Support/claude-switcher/claude-bodyguard.sh' || exit 1;
+        chmod 755 '/Library/Application Support/claude-switcher/claude-bodyguard.sh' || exit 1;
+        /usr/bin/xattr -d com.apple.quarantine '/Library/Application Support/claude-switcher/claude-bodyguard.sh' 2>/dev/null || true;
+        cp -X '$H/.local/bin/local.claude-bodyguard.plist' /Library/LaunchDaemons/ || exit 1;
+        /usr/bin/xattr -d com.apple.quarantine /Library/LaunchDaemons/local.claude-bodyguard.plist 2>/dev/null || true;
+        chown root:wheel /Library/LaunchDaemons/local.claude-bodyguard.plist || exit 1;
+        chmod 644 /Library/LaunchDaemons/local.claude-bodyguard.plist || exit 1;
+        launchctl bootout system/local.claude-bodyguard 2>/dev/null || true; launchctl bootstrap system /Library/LaunchDaemons/local.claude-bodyguard.plist || exit 1; launchctl print system/local.claude-bodyguard >/dev/null 2>&1 || exit 1;
+        launchctl bootout system/local.tz-watchdog 2>/dev/null || true; rm -f /Library/LaunchDaemons/local.tz-watchdog.plist '/Library/Application Support/claude-switcher/tz-watchdog.sh';
         launchctl bootout system/local.claude-update 2>/dev/null; rm -f /Library/LaunchDaemons/local.claude-update.plist;"
-    v6=$(networksetup -getinfo Wi-Fi 2>/dev/null | grep -i '^IPv6:')
-    echo "$v6" | grep -qi 'off' || SYSCMDS="$SYSCMDS networksetup -setv6off Wi-Fi;"
+    if _ipv6_scan; then
+        if [ "${#_IPV6_OPEN_SERVICES[@]}" -gt 0 ]; then
+            for _svc in "${_IPV6_OPEN_SERVICES[@]}"; do
+                _svc_q=$(printf '%s' "$_svc" | sed "s/'/'\\\\''/g")
+                SYSCMDS="$SYSCMDS networksetup -setv6off '$_svc_q';"
+            done
+        fi
+    else
+        echo "⚠️  未能自动识别以太网或 Wi-Fi 网络服务,安装后请手动关闭对应网卡的 IPv6"
+    fi
     SYSCMDS="$SYSCMDS dscacheutil -flushcache; killall -HUP mDNSResponder"
     echo ""
     echo "接下来需要输入一次开机密码,用于: 安装守护进程(系统目录) + 关闭IPv6"
@@ -226,7 +497,8 @@ else
 
     # 自动更新:用户态 LaunchAgent(每12小时),不走 root,降低供应链风险
     mkdir -p "$H/Library/LaunchAgents"
-    cp "$H/.local/bin/local.claude-update.plist" "$H/Library/LaunchAgents/local.claude-update.plist"
+    cp -X "$H/.local/bin/local.claude-update.plist" "$H/Library/LaunchAgents/local.claude-update.plist"
+    /usr/bin/xattr -d com.apple.quarantine "$H/Library/LaunchAgents/local.claude-update.plist" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/local.claude-update" 2>/dev/null
     if launchctl bootstrap "gui/$(id -u)" "$H/Library/LaunchAgents/local.claude-update.plist" 2>/dev/null; then
         echo "✓ 自动更新服务已注册(每12小时检查一次)"
@@ -252,7 +524,7 @@ echo "=================================="
 echo ""
 echo "=================================="
 echo "  ✅ 安装完成!"
-echo "  使用: 双击桌面「Claude切换器」"
+echo "  使用: 从「应用程序」、启动台或 Spotlight 打开「Claude切换器」"
 echo "  首次使用: 打开后选账号A(自动收编当前登录)"
 echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
 echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"

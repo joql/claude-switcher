@@ -32,6 +32,8 @@ class SnapshotSafetyTests(unittest.TestCase):
         TRASH.mkdir(exist_ok=True)
         cls.archive = function_source("archive_current")
         cls.switch = function_source("switch_to")
+        cls.valid = function_source("valid_account")
+        cls.lock = "\n".join(function_source(name) for name in ("cli_lock_acquire", "cli_lock_release"))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(
@@ -66,6 +68,7 @@ copy_tree() {
     mkdir -p "$2" && cp -R "$1/." "$2/"
 }
 quit_claude() { return 0; }
+quit_cli() { return 0; }
 open() { printf 'called' > "$FIXTURE/launched"; }
 mv() {
     if [ "$INJECT" = "first_move_error" ] && [ "$1" = "$DATA" ]; then
@@ -88,7 +91,7 @@ mv() {
 }
 '''
         return subprocess.run(
-            ["/bin/bash", "-c", harness + "\n" + code],
+            ["/bin/bash", "-c", harness + "\n" + self.valid + "\n" + self.lock + "\n" + code],
             env=env,
             cwd=self.fixture,
             text=True,
@@ -189,10 +192,15 @@ mv() {
     def test_status_reports_c_without_creating_snapshot(self):
         (self.base / "current").write_text("C")
         run = self.run_shell(function_source("status") + "\nstatus")
-        self.assertEqual(run.stdout.strip(), "current=C hasA=1 hasB=1 hasC=0")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.split()[:6], ["current=C", "hasA=1", "hasB=1",
+                                                  "hasC=0", "hasD=0", "accounts=A,B"])
+        self.assertFalse((self.base / "accounts/C").exists())
         (self.base / "accounts/C").mkdir()
         run = self.run_shell(function_source("status") + "\nstatus")
-        self.assertEqual(run.stdout.strip(), "current=C hasA=1 hasB=1 hasC=1")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.split()[:6], ["current=C", "hasA=1", "hasB=1",
+                                                  "hasC=1", "hasD=0", "accounts=A,B,C"])
 
     def test_switch_does_not_advance_if_archive_fails(self):
         (self.base / "current").write_text("A")

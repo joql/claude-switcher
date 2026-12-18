@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -93,15 +94,20 @@ class WebRTCRulesTests(unittest.TestCase):
             f'external-controller: "127.0.0.1:{self.server.server_port}"\n'
             'secret: "fixture-secret"\n', encoding="utf-8")
 
-    def run_helper(self, action="verify", policy="", *extra):
+    def run_helper(self, action="verify", policy="", *extra, service_sock=None):
         text = SOURCE.read_text(encoding="utf-8")
         match = re.search(r"<<'PY_CLASH_RULES'\n(.*?)\nPY_CLASH_RULES", text, re.S)
         self.assertIsNotNone(match, "core must provide runtime rule verification")
+        code = match.group(1)
+        if service_sock:
+            code = code.replace(
+                '"/var/run/clash-verge-service/users/%d/verge-mihomo.sock" % os.getuid()',
+                repr(service_sock))
         env = dict(os.environ, PYTHONUTF8="1", HTTP_PROXY="http://unselected.invalid:9",
                    HTTPS_PROXY="http://unselected.invalid:9", NO_PROXY="")
         run = subprocess.run(
             [sys.executable, "-", action, str(self.clash), str(self.base), self.group, policy, *extra],
-            input=match.group(1), text=True, encoding="utf-8", capture_output=True,
+            input=code, text=True, encoding="utf-8", capture_output=True,
             env=env, timeout=12)
         self.assertNotIn("fixture-secret", run.stdout + run.stderr)
         return run
@@ -322,6 +328,19 @@ class WebRTCRulesTests(unittest.TestCase):
         self.assertEqual(result[1:1 + len(LAN_RULES)], LAN_RULES)
         self.assertEqual(result[1 + len(LAN_RULES)], f"AND,((NETWORK,UDP),(DST-PORT,3478)),{self.group}")
 
+    def test_status_describes_runtime_evidence(self):
+        self.assertIn("13 个域名、3 条 UDP", self.run_helper("status").stdout)
+        self.responses["/rules"]["rules"].insert(0, {"type": "Match", "proxy": "DIRECT"})
+        self.assertNotEqual(self.run_helper("status").returncode, 0)
+        self.responses["/configs"]["mode"] = "global"
+        proxies = self.responses["/proxies"]["proxies"]
+        proxies["GLOBAL"] = {"now": self.group, "all": [self.group]}
+        self.assertIn("全局模式", self.run_helper("status").stdout)
+        proxies["node"]["type"] = "Direct"
+        self.assertNotEqual(self.run_helper("status").returncode, 0)
+        self.responses["/configs"]["mode"] = "direct"
+        self.assertIn("直连模式", self.run_helper("status").stderr)
+
     def test_default_writer_generates_udp_only_rules_for_real_group(self):
         run = self.run_helper("write")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -510,6 +529,48 @@ class WebRTCRulesTests(unittest.TestCase):
         self.assertEqual(self.run_helper("policy", "proxy").stdout.strip(), "proxy")
         self.assertEqual(self.requests, [])
 
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "requires Unix sockets")
+    def test_stale_unix_socket_falls_back_to_live_service_socket(self):
+        sockets = tempfile.TemporaryDirectory(prefix="cs-test-", dir="/tmp")
+        self.addCleanup(sockets.cleanup)
+        socket_dir = Path(sockets.name)
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(str(socket_dir / "stale.sock"))
+        stale.close()
+        live = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        live_path = socket_dir / "live.sock"
+        live.bind(str(live_path))
+        live.listen()
+        live.settimeout(0.2)
+        stop = threading.Event()
+        self.addCleanup(live.close)
+        self.addCleanup(stop.set)
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    connection, _ = live.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with connection:
+                    request = connection.recv(65536)
+                    if not request:
+                        continue
+                    path = request.split(b" ", 2)[1].decode("ascii")
+                    body = json.dumps(self.responses[path]).encode()
+                    connection.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                        + body)
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.config.write_text(f"external-controller-unix: {socket_dir / 'stale.sock'}\n",
+                               encoding="utf-8")
+        run = self.run_helper(service_sock=str(live_path))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_remote_controller_is_rejected_before_sending_secret(self):
         self.config.write_text('external-controller: "untrusted.invalid:9090"\nsecret: fixture-secret\n', encoding="utf-8")
         self.assertNotEqual(self.run_helper().returncode, 0)
@@ -607,7 +668,7 @@ open() { echo repair-called >&2; exit 99; }
         self.assertNotIn("repair-called", run.stdout + run.stderr)
         self.assertIn("invalid policy", run.stdout + run.stderr)
 
-    def run_status(self, *, verified=True, result="RESULT:203.0.113.1", probe_rc=0):
+    def run_status(self, *, verified=True, result="RESULT:203.0.113.1", probe_rc=0, mode="clash-verge"):
         source = SOURCE.read_text(encoding="utf-8")
         match = re.search(r"(?ms)^webrtc_status\(\) \{\n.*?^\}", source)
         self.assertIsNotNone(match, "audit and repair must share WebRTC assessment")
@@ -615,19 +676,25 @@ open() { echo repair-called >&2; exit 99; }
                 if os.name == "nt" else "/bin/bash")
         code = r'''
 set -u
-PROXY_MODE=clash-verge
+PROXY_MODE="$PROXY_MODE"
+BASE="$PWD/claude-switcher-test"
 clash_rules() {
     case "$1" in
         verify) if [ "$VERIFY_RC" = 0 ]; then echo OK; else echo 'FAIL:runtime not verified' >&2; return 1; fi ;;
-        assess) printf 'ok:assessed:%s:%s\n' "$3" "$4" ;;
+        assess) if [ "$3" = 'RESULT:NONE' ]; then printf 'warn:STUN 无响应,未确认 UDP 出口\n'; else printf 'ok:assessed:%s:%s\n' "$3" "$4"; fi ;;
     esac
 }
 webrtc_test() { echo probe-called >&2; printf '%s' "$PROBE_RESULT"; return "$PROBE_RC"; }
 '''
         env = dict(os.environ, VERIFY_RC="0" if verified else "1", PROBE_RESULT=result,
-                   PROBE_RC=str(probe_rc), LC_ALL="C")
+                   PROBE_RC=str(probe_rc), PROXY_MODE=mode, LC_ALL="C")
         return subprocess.run([bash, "-c", code + match.group(0) + '\nwebrtc_status "203.0.113.1"'],
                               env=env, text=True, encoding="utf-8", capture_output=True, timeout=5)
+
+    def test_flclash_no_response_is_unverified_not_safely_rejected(self):
+        run = self.run_status(result="RESULT:NONE", mode="flclash")
+        self.assertTrue(run.stdout.startswith("warn:"), run.stdout + run.stderr)
+        self.assertNotIn("已按规则拒绝", run.stdout)
 
     def test_unverified_rules_do_not_launch_stun_probe(self):
         run = self.run_status(verified=False)

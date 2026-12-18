@@ -81,12 +81,14 @@ class SnapshotTransferTests(unittest.TestCase):
         self.assertFalse((home2 / ".claude-switcher" / "accounts" / "A").exists())
 
     def test_account_mismatch_is_rejected(self):
-        self.assertEqual(self.export().returncode, 0)
+        exported = self.export()
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
         home2 = self.root / "home2"
         (home2 / ".claude-switcher" / "accounts").mkdir(parents=True)
         result = self.run_core("snapshot-import", str(self.image), "B",
                                "--password-stdin", password=PASSWORD, home=home2)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("账号不匹配", result.stdout)
         self.assertFalse((home2 / ".claude-switcher" / "accounts" / "B").exists())
 
     def test_existing_target_is_not_overwritten(self):

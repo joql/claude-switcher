@@ -17,7 +17,7 @@ class RegionTests(unittest.TestCase):
             calls = root / 'defaults-calls'
             functions = '\n'.join(
                 re.search(rf'(?ms)^{name}\(\) \{{\n.*?^\}}', SOURCE).group()
-                for name in ('locale_for', 'set_region')
+                for name in ('default_tz_for', '_geo_valid_country', '_geo_valid_tz', '_geo_json_field', '_geo_diag_add', '_geo_fetch', '_geo_consider', 'geo_lookup', 'locale_for', 'set_region')
             )
             script = root / 'switch.sh'
             script.write_text('COUNTRY_TARGET="US"\nLOCALE_TARGET="en_US"\n' + functions + r'''

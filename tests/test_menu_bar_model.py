@@ -9,13 +9,21 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 SCENARIOS = (
     "account_c_status", "account_c_switch", "legacy_core_accounts", "invalid_account_c_status",
-    "startup_once", "warnings_allowed", "local_status_refresh", "fresh_audit", "failed_check",
+    "official_release_acknowledgement", "official_release_modal_guard", "official_release_window_lifecycle",
+    "startup_once", "multi_account_status", "first_use_cd_note", "legacy_status_fallback",
+    "invalid_multi_account_status", "warnings_allowed", "skipped_optional_allowed", "settings_round_trip", "local_status_refresh", "fresh_audit", "failed_check",
     "incomplete_check", "duplicate_check", "duplicate_overwrite", "empty_check",
     "unknown_check_code", "empty_check_code", "nonzero_check", "timeout_check",
     "invalid_status", "nonzero_status", "switch_note_then_failure", "empty_switch",
     "nonzero_switch", "timeout_switch", "busy_guard", "fix_guard", "failed_fix",
     "checking_allows_quit", "hide_after_success", "reopen_cancels_hide",
-    "window_lifecycle", "termination_guard",
+    "window_lifecycle", "termination_guard", "status_badge_states",
+    "quit_with_claude_success", "quit_with_claude_failure",
+    "idle_auto_quit_settings_persistence",
+    "idle_auto_quit_triggers_after_timeout_and_records_summary",
+    "idle_auto_quit_resets_on_ui_interaction_and_frontmost_input",
+    "idle_auto_quit_pauses_during_active_session_signals",
+    "idle_auto_quit_guards_busy_timeout_cancel_and_wake",
 )
 
 
